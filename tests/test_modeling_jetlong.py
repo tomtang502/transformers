@@ -869,6 +869,33 @@ class JetLongSpecializedLayerTest(unittest.TestCase):
         "sliding_window": 4,
     }
 
+    def test_falcon_gqa_cached_decode_returns_attention_weights(self):
+        torch.manual_seed(12)
+        config = AutoConfig.for_model(
+            "falcon",
+            vocab_size=32,
+            hidden_size=32,
+            num_hidden_layers=1,
+            num_attention_heads=4,
+            num_kv_heads=2,
+            new_decoder_architecture=True,
+            alibi=False,
+            attn_implementation="sdpa",
+            context_extension=POLICY,
+        )
+        model = AutoModel.from_config(config).to(torch_device).eval()
+        ids = torch.arange(1, 10, device=torch_device)[None, :]
+
+        with torch.inference_mode():
+            prefix = model(ids[:, :-1], use_cache=True)
+            cached = model(ids[:, -1:], cache=prefix.cache, use_cache=True, output_attentions=True)
+            full = model(ids, use_cache=False, output_attentions=True)
+
+        self.assertEqual(cached.cache.layers[0].keys.shape, (1, 2, 9, 8))
+        self.assertEqual(cached.attentions[0].shape, (1, 4, 1, 9))
+        torch.testing.assert_close(cached.attentions[0], full.attentions[0][..., -1:, :], rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(cached.last_hidden_state, full.last_hidden_state[:, -1:], rtol=1e-5, atol=1e-6)
+
     @parameterized.expand(
         [
             ("deepseek_v2", MLA, True, 2),
